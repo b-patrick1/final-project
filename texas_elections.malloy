@@ -1,0 +1,179 @@
+##! experimental.givens
+
+// Cleaned county-grain Parquet sources (exported from data/*.xlsx for browser DuckDB-WASM compatibility)
+source: county_2022_clean is duckdb.table('docs/county_2022_clean.parquet') extend {}
+
+source: county_2026_clean is duckdb.table('docs/county_2026_clean.parquet') extend {}
+
+source: county_migration_clean is duckdb.table('docs/county_migration_clean.parquet') extend {}
+
+source: california_inflow_clean is duckdb.table('docs/california_inflow_clean.parquet') extend {}
+
+source: county_income_clean is duckdb.table('docs/county_income_clean.parquet') extend {}
+
+// Preserve base source names pointing at the Parquet tables
+source: county_2026 is county_2026_clean
+source: county_2022 is county_2022_clean
+source: county_migration is county_migration_clean
+source: california_inflow is california_inflow_clean
+source: county_income is county_income_clean
+
+#" Texas 254-county gubernatorial election results (2022 and preliminary 2026) joined to IRS migration, California inflow, and ACS median household income.
+#(agent) One row per Texas county (5-digit FIPS). 2026 results are preliminary/unofficial. California inflow covers 39 counties meeting IRS disclosure thresholds; domestic migration covers 247 counties. 2022 candidate rows contain O'Rourke and Abbott only, while 2022 total/other votes are derived from democrat_vote_share.
+source: county_dashboard is county_2026_clean extend {
+  primary_key: fips
+
+  join_one: results_2022 is county_2022_clean
+    on fips = results_2022.fips
+
+  join_one: migration is county_migration_clean
+    on fips = migration.fips
+
+  join_one: california is california_inflow_clean
+    on fips = california.fips
+
+  join_one: income is county_income_clean
+    on fips = income.fips
+
+  measure:
+    #" Total votes cast in 2026 (preliminary/unofficial).
+    # number="#,##0"
+    total_votes_2026 is sum(total_votes)
+
+    #" Democratic candidate votes in 2026 (preliminary/unofficial).
+    # number="#,##0"
+    democratic_votes_2026 is sum(democratic_votes)
+
+    #" Republican candidate votes in 2026 (preliminary/unofficial).
+    # number="#,##0"
+    republican_votes_2026 is sum(republican_votes)
+
+    #" Other candidate votes in 2026 (preliminary/unofficial).
+    # number="#,##0"
+    other_votes_2026 is sum(votes_other)
+
+    #" Vote-weighted Democratic share in 2026 (preliminary/unofficial).
+    # percent
+    democratic_vote_share_2026 is
+      sum(democratic_votes) / nullif(sum(total_votes), 0)
+
+    #" Vote-weighted Republican share in 2026 (preliminary/unofficial).
+    # percent
+    republican_vote_share_2026 is
+      sum(republican_votes) / nullif(sum(total_votes), 0)
+
+    #" Vote-weighted Other candidate share in 2026 (preliminary/unofficial).
+    # percent
+    other_vote_share_2026 is
+      sum(votes_other) / nullif(sum(total_votes), 0)
+
+    #" Total 2022 ballots cast (derived from Democratic votes and reported 2022 Democratic share).
+    # number="#,##0"
+    total_votes_2022 is results_2022.all_votes.sum()
+
+    #" Democratic candidate votes in 2022 (Beto O'Rourke).
+    # number="#,##0"
+    democratic_votes_2022 is results_2022.democratic_votes.sum()
+
+    #" Republican candidate votes in 2022 (Greg Abbott).
+    # number="#,##0"
+    republican_votes_2022 is results_2022.republican_votes.sum()
+
+    #" Implied third-party/other votes in 2022 (not individually itemized in 2022 source).
+    # number="#,##0"
+    other_votes_2022 is results_2022.other_votes.sum()
+
+    #" Vote-weighted Democratic share in 2022.
+    # percent
+    democratic_vote_share_2022 is
+      results_2022.democratic_votes.sum() / nullif(results_2022.all_votes.sum(), 0)
+
+    #" Vote-weighted Republican share in 2022 using actual Greg Abbott votes.
+    # percent
+    republican_vote_share_2022 is
+      results_2022.republican_votes.sum() / nullif(results_2022.all_votes.sum(), 0)
+
+    #" Vote-weighted implied Other share in 2022.
+    # percent
+    other_vote_share_2022 is
+      results_2022.other_votes.sum() / nullif(results_2022.all_votes.sum(), 0)
+
+    #" Change in Democratic vote share from 2022 to 2026 (2026 minus 2022).
+    # percent
+    vote_share_change is
+      democratic_vote_share_2026 - democratic_vote_share_2022
+
+    #" Change in Republican vote share from 2022 to 2026 (2026 minus 2022).
+    # percent
+    republican_vote_share_change is
+      republican_vote_share_2026 - republican_vote_share_2022
+
+    #" Total domestic in-migration individuals (IRS county migration).
+    # number="#,##0"
+    total_migration_individuals is
+      migration.n2.sum()
+
+    #" Total domestic in-migration tax returns (IRS county migration).
+    # number="#,##0"
+    total_migration_returns is
+      migration.n1.sum()
+
+    #" Total domestic in-migration adjusted gross income (thousands USD).
+    # number="#,##0"
+    total_migration_agi is
+      migration.agi.sum()
+
+    #" California-origin in-migration individuals (reported for 39 counties).
+    # number="#,##0"
+    california_migration_individuals is
+      california.california_individuals.sum()
+
+    #" Median household income (USD).
+    # currency
+    median_household_income is
+      income.median_household_income.avg()
+
+    #" California-origin share of total domestic migration individuals.
+    # percent
+    california_migration_share is
+      california.california_individuals.sum() / nullif(migration.n2.sum(), 0)
+
+    #" Number of Texas counties in selection.
+    # number="#,##0"
+    county_count is count()
+}
+
+// Election year lookup source for the Election Year dropdown suggest query
+source: election_year_options is duckdb.sql("""
+  SELECT '2026' AS election_year
+  UNION ALL
+  SELECT '2022' AS election_year
+""") extend {}
+
+# label="Election Year" control=select suggest { query=election_year_suggest dimension=election_year }
+given: ELECTION_YEAR :: filter<string> is f'2026'
+
+# label="County" control=multiselect suggest { query=county_suggest dimension=county_name }
+given: COUNTY :: filter<string> is f''
+
+# label="Median Household Income" range_min=36165 range_max=127981 suggest { query=income_suggest }
+given: INCOME_RANGE :: filter<number> is f''
+
+query: election_year_suggest is election_year_options -> {
+  group_by: election_year
+  order_by: election_year desc
+}
+
+query: county_suggest is county_dashboard -> {
+  where: income.median_household_income ~ $INCOME_RANGE
+  group_by: county_name
+  order_by: county_name asc
+  limit: 300
+}
+
+query: income_suggest is county_dashboard -> {
+  where: county_name ~ $COUNTY
+  aggregate:
+    min_income is income.median_household_income.min()
+    max_income is income.median_household_income.max()
+}

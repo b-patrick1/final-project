@@ -1,0 +1,167 @@
+>>>malloy
+// Loading data from Excel files into DuckDB using Malloy
+source: county_2026 is duckdb.sql("""
+  SELECT *
+  FROM read_xlsx('my-dashboard/data/county_results_2026.xlsx')
+""")
+
+source: county_2022 is duckdb.sql("""
+  SELECT *
+  FROM read_xlsx('my-dashboard/data/county_results_2022.xlsx')
+""")
+
+source: county_migration is duckdb.sql("""
+  SELECT *
+  FROM read_xlsx('my-dashboard/data/county_migration.xlsx')
+""")
+
+source: california_inflow is duckdb.sql("""
+  SELECT *
+  FROM read_xlsx('my-dashboard/data/california_inflow.xlsx')
+""")
+
+source: county_income is duckdb.sql("""
+  SELECT *
+  FROM read_xlsx('my-dashboard/data/county_income.xlsx')
+""")
+
+source: county_2022_clean is duckdb.sql("""
+  WITH cleaned AS (
+    SELECT
+      LPAD(CAST(CAST(fips AS BIGINT) AS VARCHAR), 5, '0') AS fips,
+      county_name,
+      total_votes,
+      democrat_vote_share
+    FROM read_xlsx('my-dashboard/data/county_results_2022.xlsx')
+  )
+  SELECT
+    fips,
+    MAX(county_name) AS county_name,
+    SUM(total_votes) AS total_votes,
+    MAX(democrat_vote_share) AS democrat_vote_share
+  FROM cleaned
+  GROUP BY fips
+""")
+
+source: county_2026_clean is duckdb.sql("""
+  SELECT
+    LPAD(CAST(CAST(fips AS BIGINT) AS VARCHAR), 5, '0') AS fips,
+    county_name,
+    democratic_votes,
+    republican_votes,
+    votes_other,
+    democratic_votes + republican_votes + COALESCE(votes_other, 0) AS total_votes
+  FROM read_xlsx('my-dashboard/data/county_results_2026.xlsx')
+""")
+
+source: county_migration_clean is duckdb.sql("""
+  SELECT
+    LPAD(TRIM(fips), 5, '0') AS fips,
+    n1,
+    n2,
+    agi
+  FROM read_xlsx('my-dashboard/data/county_migration.xlsx')
+""")
+
+source: california_inflow_clean is duckdb.sql("""
+  SELECT
+    LPAD(TRIM(fips), 5, '0') AS fips,
+    california_returns,
+    california_individuals,
+    california_agi
+  FROM read_xlsx('my-dashboard/data/california_inflow.xlsx')
+""")
+
+source: county_income_clean is duckdb.sql("""
+  SELECT
+    LPAD(CAST(CAST(fips AS BIGINT) AS VARCHAR), 5, '0') AS fips,
+    county,
+    median_household_income,
+    income_margin_of_error
+  FROM read_xlsx('my-dashboard/data/county_income.xlsx')
+""")
+
+>>>malloy
+source: county_dashboard is county_2026_clean extend {
+  join_one: results_2022 is county_2022_clean
+    on fips = results_2022.fips
+
+  join_one: migration is county_migration_clean
+    on fips = migration.fips
+
+  join_one: california is california_inflow_clean
+    on fips = california.fips
+
+  join_one: income is county_income_clean
+    on fips = income.fips
+
+  measure:
+    total_votes_2026 is sum(total_votes)
+    democratic_votes_2026 is sum(democratic_votes)
+    republican_votes_2026 is sum(republican_votes)
+
+    democratic_vote_share_2026 is
+      sum(democratic_votes) / sum(total_votes)
+
+    democratic_vote_share_2022 is
+     results_2022.democrat_vote_share.avg()
+
+    vote_share_change is
+      democratic_vote_share_2026 - democratic_vote_share_2022
+
+total_migration_individuals is
+  migration.n2.sum()
+
+total_migration_returns is
+  migration.n1.sum()
+
+total_migration_agi is
+  migration.agi.sum()
+
+california_migration_individuals is
+  california.california_individuals.sum()
+
+median_household_income is
+  income.median_household_income.avg()
+
+  california_migration_share is
+  california.california_individuals.sum()
+  / migration.n2.sum()
+
+  republican_vote_share_2026 is
+  sum(republican_votes) / sum(total_votes)
+
+republican_vote_share_2022 is
+  1 - results_2022.democrat_vote_share.avg()
+
+republican_vote_share_change is
+  republican_vote_share_2026 - republican_vote_share_2022
+}
+>>>malloy
+run: county_dashboard -> {
+  group_by: county_name
+  aggregate:
+    dem_share_2022 is democratic_vote_share_2022
+    dem_share_2026 is democratic_vote_share_2026
+    # percent
+    share_change is vote_share_change
+    # percent
+    california_migration_rate is california_migration_share
+}
+>>>malloy
+
+run: county_dashboard -> {
+  group_by: county_name
+  aggregate:
+    rep_share_2022 is republican_vote_share_2022
+    rep_share_2026 is republican_vote_share_2026
+    rep_share_change is republican_vote_share_change
+}
+>>>malloy
+run: county_dashboard -> {
+  group_by: county_name
+  aggregate:
+    migration is total_migration_individuals
+    california is california_migration_individuals
+    income is median_household_income
+}

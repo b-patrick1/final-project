@@ -1,0 +1,23 @@
+##! experimental.givens
+##" Texas 254-county gubernatorial election results (2022 vs. preliminary 2026) joined to IRS migration, California inflow, and household income.
+## dataset { title="Texas County Election & Migration Explorer" }
+
+import {
+  county_dashboard,
+  election_year_suggest,
+  county_suggest,
+  income_suggest,
+  ELECTION_YEAR,
+  COUNTY,
+  INCOME_RANGE
+} from "texas_elections.malloy"
+
+export {
+  county_dashboard,
+  election_year_suggest,
+  county_suggest,
+  income_suggest,
+  ELECTION_YEAR,
+  COUNTY,
+  INCOME_RANGE
+}

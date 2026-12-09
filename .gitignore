@@ -1,0 +1,14 @@
+# Dependencies and build/runtime artifacts
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+
+# Environment and secrets
+.env
+.env.*
+
+# Local assistant/workspace scaffold files not needed to build or run the dashboard
+.claude/
+.mcp.json
+skills/

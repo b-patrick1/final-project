@@ -1,0 +1,170 @@
+##! experimental.givens
+import "../texas_elections.malloy"
+
+#" Exploring county-level gubernatorial voting patterns and their relationships with domestic migration, California migration, and household income. (2026 results are preliminary/unofficial.)
+# artifact { title="Texas Election Results & County Trends: 2022 vs. 2026" } dashboard { columns=12 }
+query: texas_election_overview is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  # colspan=3
+  aggregate:
+    # label="Total Votes"
+    # number="#,##0"
+    selected_total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
+    # label="Democratic Vote Share"
+    # percent
+    selected_dem_share is pick democratic_vote_share_2022 when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
+    # label="Republican Vote Share"
+    # percent
+    selected_rep_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
+    # label="Change in Dem Vote Share"
+    # percent
+    selected_dem_change is pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change
+}
+
+// 1. KPI summary (responds to Election Year, County, and Income filters)
+query: kpi_summary is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  group_by:
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    county_count
+    total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
+    democratic_votes is pick democratic_votes_2022 when '2022' ~ $ELECTION_YEAR else democratic_votes_2026
+    republican_votes is pick republican_votes_2022 when '2022' ~ $ELECTION_YEAR else republican_votes_2026
+    other_votes is pick other_votes_2022 when '2022' ~ $ELECTION_YEAR else other_votes_2026
+    democratic_vote_share is pick democratic_vote_share_2022 when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
+    republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
+    other_vote_share is pick other_vote_share_2022 when '2022' ~ $ELECTION_YEAR else other_vote_share_2026
+    democratic_vote_share_other is pick democratic_vote_share_2026 when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2022
+    vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
+}
+
+// 2. Interactive Texas County Map (all filtered counties, max 254)
+query: county_map_data is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  group_by:
+    fips
+    county_name
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
+    democratic_votes is pick democratic_votes_2022 when '2022' ~ $ELECTION_YEAR else democratic_votes_2026
+    republican_votes is pick republican_votes_2022 when '2022' ~ $ELECTION_YEAR else republican_votes_2026
+    other_votes is pick other_votes_2022 when '2022' ~ $ELECTION_YEAR else other_votes_2026
+    democratic_vote_share is pick results_2022.democrat_vote_share.avg() when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
+    republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
+    other_vote_share is pick other_vote_share_2022 when '2022' ~ $ELECTION_YEAR else other_vote_share_2026
+    vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
+    median_household_income
+    total_migration_individuals
+    california_migration_individuals
+    california_migration_share
+  order_by: county_name asc
+  limit: 300
+}
+
+// 3. Top 10 Counties by Total Votes (selected election year)
+query: top_counties is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  group_by:
+    county_name
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
+    democratic_votes is pick democratic_votes_2022 when '2022' ~ $ELECTION_YEAR else democratic_votes_2026
+    republican_votes is pick republican_votes_2022 when '2022' ~ $ELECTION_YEAR else republican_votes_2026
+    other_votes is pick other_votes_2022 when '2022' ~ $ELECTION_YEAR else other_votes_2026
+  order_by: total_votes desc
+  limit: 10
+}
+
+// 4. Diverging Change in Democratic Vote Share (ALWAYS 2026 minus 2022, independent of Election Year dropdown)
+query: vote_share_diverging is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  group_by:
+    county_name
+  aggregate:
+    vote_share_change_pp is vote_share_change * 100
+    democratic_vote_share_2026
+    democratic_vote_share_2022 is results_2022.democrat_vote_share.avg()
+  order_by: vote_share_change_pp desc
+  limit: 300
+}
+
+// 5. Statewide / Filtered Vote Breakdown (from actual vote totals)
+query: vote_breakdown is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE
+  group_by:
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    county_count
+    total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
+    democratic_votes is pick democratic_votes_2022 when '2022' ~ $ELECTION_YEAR else democratic_votes_2026
+    republican_votes is pick republican_votes_2022 when '2022' ~ $ELECTION_YEAR else republican_votes_2026
+    other_votes is pick other_votes_2022 when '2022' ~ $ELECTION_YEAR else other_votes_2026
+    democratic_vote_share is pick democratic_vote_share_2022 when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
+    republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
+    other_vote_share is pick other_vote_share_2022 when '2022' ~ $ELECTION_YEAR else other_vote_share_2026
+}
+
+// 6. Scatter: Total Migration vs. Change in Democratic Vote Share (excludes counties with missing migration records)
+query: migration_scatter is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE,
+    migration.n2 is not null
+  group_by:
+    county_name
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    total_migration_individuals
+    california_migration_individuals
+    vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
+  limit: 300
+}
+
+// 7. Scatter: California Migration Share vs. Change in Democratic Vote Share (excludes counties without reported CA inflow)
+query: california_scatter is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE,
+    california.california_individuals is not null,
+    migration.n2 is not null
+  group_by:
+    county_name
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    california_migration_individuals
+    total_migration_individuals
+    california_migration_share
+    vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
+  limit: 300
+}
+
+// 8. Scatter: Median Household Income vs. Democratic Vote Share (selected election year)
+query: income_scatter is county_dashboard -> {
+  where:
+    county_name ~ $COUNTY,
+    income.median_household_income ~ $INCOME_RANGE,
+    income.median_household_income is not null
+  group_by:
+    county_name
+    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
+  aggregate:
+    median_household_income
+    democratic_vote_share is pick results_2022.democrat_vote_share.avg() when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
+    republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
+  limit: 300
+}
