@@ -1,9 +1,61 @@
 ##! experimental.givens
 
-// Cleaned county-grain Parquet sources (exported from data/*.xlsx for browser DuckDB-WASM compatibility)
+// Cleaned county-grain Parquet sources (2022, migration, California, income preserved; 2026 raw + metadata refreshed from Call the Map)
 source: county_2022_clean is duckdb.table('docs/county_2022_clean.parquet') extend {}
 
-source: county_2026_clean is duckdb.table('docs/county_2026_clean.parquet') extend {}
+source: county_2026_raw is duckdb.table('docs/county_2026_raw.parquet') extend {}
+
+#" 2026 Texas Governor race status and data freshness timestamps from Call the Map.
+source: county_2026_meta is duckdb.table('docs/county_2026_meta.parquet') extend {}
+
+// Reproducible Malloy transformation from raw Call the Map county data:
+// - filters to Texas Governor county rows (retaining all 254 counties)
+// - identifies Democratic and Republican votes via party_a / party_b
+// - preserves original votes_other, total_votes, finished status, and count_updated_utc
+source: county_2026_clean is county_2026_raw -> {
+  where:
+    race_id = 'GOV-TX',
+    state = 'TX',
+    office = 'Governor',
+    place_kind = 'county'
+  select:
+    fips
+    county_name is place
+    democratic_votes is (
+      pick votes_a::number when party_a = 'D'
+      pick votes_b::number when party_b = 'D'
+      else 0
+    )
+    republican_votes is (
+      pick votes_a::number when party_a = 'R'
+      pick votes_b::number when party_b = 'R'
+      else 0
+    )
+    votes_other is coalesce(votes_other::number, 0)
+    total_votes is (
+      (
+        pick votes_a::number when party_a = 'D'
+        pick votes_b::number when party_b = 'D'
+        else 0
+      ) + (
+        pick votes_a::number when party_a = 'R'
+        pick votes_b::number when party_b = 'R'
+        else 0
+      ) + coalesce(votes_other::number, 0)
+    )
+    democratic_candidate is (
+      pick candidate_a when party_a = 'D'
+      pick candidate_b when party_b = 'D'
+      else ''
+    )
+    republican_candidate is (
+      pick candidate_a when party_a = 'R'
+      pick candidate_b when party_b = 'R'
+      else ''
+    )
+    finished
+    count_updated_utc
+}
 
 source: county_migration_clean is duckdb.table('docs/county_migration_clean.parquet') extend {}
 
@@ -12,7 +64,7 @@ source: california_inflow_clean is duckdb.table('docs/california_inflow_clean.pa
 source: county_income_clean is duckdb.table('docs/county_income_clean.parquet') extend {}
 
 // Preserve base source names pointing at the Parquet tables
-source: county_2026 is county_2026_clean
+source: county_2026 is county_2026_raw
 source: county_2022 is county_2022_clean
 source: county_migration is county_migration_clean
 source: california_inflow is california_inflow_clean
@@ -141,6 +193,18 @@ source: county_dashboard is county_2026_clean extend {
     #" Number of Texas counties in selection.
     # number="#,##0"
     county_count is count()
+
+    #" Counties marked finished = 'yes' by the source.
+    # number="#,##0"
+    finished_yes_counties is count() { where: finished = 'yes' }
+
+    #" Counties marked finished = 'no' (actively counting) by the source.
+    # number="#,##0"
+    finished_no_counties is count() { where: finished = 'no' }
+
+    #" Counties with blank/unreported finished status (must not be assumed final).
+    # number="#,##0"
+    finished_unspecified_counties is count() { where: finished is null or finished = '' }
 }
 
 // Election year lookup source for the Election Year dropdown suggest query

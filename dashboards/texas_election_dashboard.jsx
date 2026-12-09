@@ -340,8 +340,28 @@ export default function TexasElectionDashboard({ givens }) {
   const { rows: migRows, loading: migLoading, error: migError } = useQuery({ query: "migration_scatter", givens });
   const { rows: caRows, loading: caLoading, error: caError } = useQuery({ query: "california_scatter", givens });
   const { rows: incRows, loading: incLoading, error: incError } = useQuery({ query: "income_scatter", givens });
+  const { rows: metaRows } = useQuery({ query: "race_meta", givens: {} });
+  const { rows: reportingRows } = useQuery({ query: "county_reporting_status", givens: {} });
 
   const kpi = kpiRows?.[0] ?? null;
+  const raceMeta = metaRows?.[0] ?? null;
+  const reporting = reportingRows?.[0] ?? null;
+
+  const fmtUtc = (iso) => {
+    if (!iso) return "Unavailable";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  };
+
+  const raceStatusRaw = String(raceMeta?.status || "called").toLowerCase();
+  const isOfficiallyCertified = raceStatusRaw === "final";
+  const isCalledByCtm = raceStatusRaw === "called";
+  const statusBadgeText = isOfficiallyCertified
+    ? "Officially Certified (Final)"
+    : isCalledByCtm
+    ? "Called by Call the Map · Preliminary / Unofficial"
+    : "Preliminary / Counting (Uncalled)";
 
   // 1. Build 254 Texas county GeoJSON features merged with query rows
   const mapFeatures = useMemo(() => {
@@ -937,19 +957,87 @@ export default function TexasElectionDashboard({ givens }) {
           <div
             style={{
               marginTop: 14,
-              padding: "9px 12px",
+              padding: "10px 14px",
               borderRadius: 8,
-              background: isPreliminary ? "rgba(185, 28, 28, 0.25)" : "rgba(255, 255, 255, 0.1)",
-              border: isPreliminary ? "1px solid rgba(252, 165, 165, 0.5)" : "1px solid rgba(255, 255, 255, 0.2)",
+              background: isOfficiallyCertified ? "rgba(16, 185, 129, 0.18)" : "rgba(185, 28, 28, 0.25)",
+              border: isOfficiallyCertified ? "1px solid rgba(110, 231, 183, 0.5)" : "1px solid rgba(252, 165, 165, 0.5)",
               fontSize: 12.5,
               color: "#f8fafc",
-              lineHeight: 1.45,
+              lineHeight: 1.5,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
             }}
           >
-            <strong>Preliminary Results Notice:</strong> 2026 Texas gubernatorial election figures are{" "}
-            <strong>preliminary / unofficial</strong> (unfinished county counts updated Nov 24, 2026). 2022 Republican
-            shares use actual Greg Abbott candidate vote totals; 2022 third-party rows are omitted from the 2022 source
-            file, so 2022 total and other votes are derived from <code>democratic_votes / democrat_vote_share</code>.
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  textTransform: "uppercase",
+                  letterSpacing: "0.04em",
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: isOfficiallyCertified ? "#065f46" : "#991b1b",
+                  color: "#ffffff",
+                  border: "1px solid rgba(255,255,255,0.28)",
+                }}
+              >
+                {statusBadgeText}
+              </span>
+              <span>
+                {isOfficiallyCertified ? (
+                  <>2026 Texas gubernatorial results are <strong>officially certified</strong>.</>
+                ) : isCalledByCtm ? (
+                  <>
+                    <strong>Preliminary / Unofficial Results:</strong> Call the Map called{" "}
+                    <strong>{raceMeta?.winner_name || "Gina Hinojosa"}</strong> ({raceMeta?.winner_party || "D"}) on{" "}
+                    {fmtUtc(raceMeta?.called_utc)},{" "}
+                    <strong>but 2026 counts remain preliminary/unofficial until state certification</strong>.
+                  </>
+                ) : (
+                  <>
+                    <strong>Preliminary / Unofficial Results:</strong> 2026 counts are still in progress and have not been
+                    called or certified.
+                  </>
+                )}
+              </span>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px", fontSize: 12, color: "#e2e8f0" }}>
+              <span>
+                <strong>Last Source Update (<code>count_updated_utc</code>):</strong>{" "}
+                {fmtUtc(raceMeta?.count_updated_utc)}
+              </span>
+              <span>
+                <strong>Source Checked (<code>source_read_utc</code>):</strong>{" "}
+                {fmtUtc(raceMeta?.source_read_utc)}
+              </span>
+              <span>
+                <strong>Data Retrieved:</strong> {fmtUtc(raceMeta?.retrieved_utc)}
+              </span>
+              <span>
+                <strong>County Reporting (<code>finished</code>):</strong>{" "}
+                {reporting
+                  ? `${fmtInt(reporting.finished_yes_counties)} marked final · ${fmtInt(reporting.finished_no_counties)} counting · ${fmtInt(reporting.finished_unspecified_counties)} unreported by source (treated as preliminary)`
+                  : "Loading..."}
+              </span>
+            </div>
+
+            <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>
+              <strong>Source &amp; Notes:</strong> {raceMeta?.source_name || "Texas Secretary of State"} via{" "}
+              <a
+                href="https://www.callthemap.com/results/governors/texas"
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: "#ffffff", textDecoration: "underline" }}
+              >
+                Call the Map
+              </a>{" "}
+              (CC BY 4.0). 2022 Republican shares use actual Greg Abbott candidate votes; 2022 third-party rows are
+              omitted from the 2022 source file, so 2022 total and other votes are derived from{" "}
+              <code>democratic_votes / democrat_vote_share</code>.
+            </div>
           </div>
         </header>
 

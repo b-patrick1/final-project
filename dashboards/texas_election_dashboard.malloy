@@ -168,3 +168,29 @@ query: income_scatter is county_dashboard -> {
     republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
   limit: 300
 }
+
+// 9. Source freshness and race certification status metadata
+query: race_meta is county_2026_meta -> {
+  select:
+    race_id
+    race_title
+    status
+    winner_name
+    winner_party
+    called_utc
+    count_updated_utc
+    source_read_utc
+    retrieved_utc
+    source_name
+    source_url
+    county_count
+}
+
+// 10. County finished/counting reporting summary (blank finished is never assumed final)
+query: county_reporting_status is county_dashboard -> {
+  aggregate:
+    county_count
+    finished_yes_counties
+    finished_no_counties
+    finished_unspecified_counties
+}

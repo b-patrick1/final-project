@@ -1,0 +1,71 @@
+name: Refresh 2026 Texas Election Data
+
+on:
+  schedule:
+    # Run once per day at 12:00 UTC
+    - cron: "0 12 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "texas_elections.malloy"
+      - "index.malloy"
+      - "dashboards/**"
+      - "data/gov_tx_counties_2026.csv"
+      - "data/gov_tx_2026_meta.json"
+      - "scripts/refresh_2026_data.mjs"
+      - "scripts/fix_bundle_paths.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-2026-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install malloyyo CLI
+        run: npm install -g @malloydata/malloyyo
+
+      - name: Download and validate 2026 Call the Map results
+        run: node scripts/refresh_2026_data.mjs
+
+      - name: Check if data or model files require docs/ rebuild
+        id: changes
+        run: |
+          if [ -n "$(git status --porcelain data/ docs/)" ] || [ "${{ github.event_name }}" = "push" ]; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate Malloy model and dashboards
+        if: steps.changes.outputs.rebuild == 'true'
+        run: malloyyo lint
+
+      - name: Rebuild static site in docs/
+        if: steps.changes.outputs.rebuild == 'true'
+        run: |
+          malloyyo dashboard bundle --out docs --no-serve
+          node scripts/fix_bundle_paths.mjs
+
+      - name: Commit and push updated data and bundle
+        if: steps.changes.outputs.rebuild == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/gov_tx_counties_2026.csv data/gov_tx_2026_meta.json docs/
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            exit 0
+          fi
+          git commit -m "Refresh 2026 Texas election data ($(date -u +%F))"
+          git push

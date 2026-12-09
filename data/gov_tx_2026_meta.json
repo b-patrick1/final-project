@@ -1,0 +1,23 @@
+{
+  "source_csv_url": "https://www.callthemap.com/results/data/2026/counties/GOV-TX.csv",
+  "source_counties_json_url": "https://www.callthemap.com/results/data/2026/counties/GOV-TX.json",
+  "source_race_json_url": "https://www.callthemap.com/results/data/2026/races/GOV-TX.json",
+  "race_id": "GOV-TX",
+  "race_title": "Texas Governor",
+  "status": "called",
+  "winner_name": "Gina Hinojosa",
+  "winner_party": "D",
+  "called_utc": "2026-11-04T13:45:48Z",
+  "count_updated_utc": "2026-12-08T20:22:55Z",
+  "source_read_utc": "2026-12-09T00:10:21Z",
+  "retrieved_utc": "2026-12-09T05:44:38Z",
+  "source_name": "Texas Secretary of State",
+  "source_url": "https://goelect.txelections.civixapps.com/api-ivis-system/api/s3/enr/election/53815",
+  "county_count": 254,
+  "total_votes": 9946696,
+  "democratic_votes": 5253023,
+  "republican_votes": 4540462,
+  "votes_other": 153211,
+  "csv_sha256": "9bccb328e5e476e5c19af5e5e78b1689d7a4c29e0b4f60494f027fdee4196be7",
+  "data_signature": "ce786bb96d162c9bd3e2b77d790ca03bbe92b40aa0d335a4f0ae923dc140a1e9"
+}
