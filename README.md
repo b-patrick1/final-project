@@ -3,8 +3,6 @@
 An interactive data analytics dashboard exploring changes in Texas county-level gubernatorial election results between 2022 and 2026, alongside domestic migration, California-origin migration, and median household income.
 
 **[View the Interactive Dashboard](https://b-patrick1.github.io/final-project/texas_election_dashboard.html)**  
-**[View the GitHub Repository](https://github.com/b-patrick1/final-project)**
-
 ---
 
 ## Project Overview
