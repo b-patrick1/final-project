@@ -43,7 +43,7 @@ query: kpi_summary is county_dashboard -> {
     vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
 }
 
-// 2. Interactive Texas County Map (all filtered counties, max 254)
+// 2. Interactive Side-by-Side Texas County Maps (2022 & 2026 for all filtered counties, max 254)
 query: county_map_data is county_dashboard -> {
   where:
     county_name ~ $COUNTY,
@@ -51,22 +51,50 @@ query: county_map_data is county_dashboard -> {
   group_by:
     fips
     county_name
-    selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
   aggregate:
-    total_votes is pick total_votes_2022 when '2022' ~ $ELECTION_YEAR else total_votes_2026
-    democratic_votes is pick democratic_votes_2022 when '2022' ~ $ELECTION_YEAR else democratic_votes_2026
-    republican_votes is pick republican_votes_2022 when '2022' ~ $ELECTION_YEAR else republican_votes_2026
-    other_votes is pick other_votes_2022 when '2022' ~ $ELECTION_YEAR else other_votes_2026
-    democratic_vote_share is pick results_2022.democrat_vote_share.avg() when '2022' ~ $ELECTION_YEAR else democratic_vote_share_2026
-    republican_vote_share is pick republican_vote_share_2022 when '2022' ~ $ELECTION_YEAR else republican_vote_share_2026
-    other_vote_share is pick other_vote_share_2022 when '2022' ~ $ELECTION_YEAR else other_vote_share_2026
-    vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
+    total_votes_2022
+    democratic_votes_2022
+    republican_votes_2022
+    other_votes_2022
+    democratic_vote_share_2022 is results_2022.democrat_vote_share.avg()
+    republican_vote_share_2022
+    other_vote_share_2022
+    total_votes_2026
+    democratic_votes_2026
+    republican_votes_2026
+    other_votes_2026
+    democratic_vote_share_2026
+    republican_vote_share_2026
+    other_vote_share_2026
+    vote_share_change_pp is vote_share_change * 100
     median_household_income
-    total_migration_individuals
-    california_migration_individuals
+    total_migration_individuals is (
+      pick total_migration_individuals
+      when count() { where: migration.n2 is not null } > 0
+      else null
+    )
+    california_migration_individuals is (
+      pick california_migration_individuals
+      when count() { where: california.california_individuals is not null } > 0
+      else null
+    )
     california_migration_share
   order_by: county_name asc
   limit: 300
+}
+
+// 2b. Statewide Top 10 Counties with Largest Democratic Vote-Share Increases (2026 minus 2022)
+query: top_10_shift_counties is county_dashboard -> {
+  group_by:
+    fips
+    county_name
+  aggregate:
+    vote_share_change_pp is vote_share_change * 100
+    democratic_vote_share_2022 is results_2022.democrat_vote_share.avg()
+    democratic_vote_share_2026
+  having: vote_share_change_pp > 0
+  order_by: vote_share_change_pp desc
+  limit: 10
 }
 
 // 3. Top 10 Counties by Total Votes (selected election year)
@@ -130,7 +158,11 @@ query: migration_scatter is county_dashboard -> {
     selected_year is pick '2022' when '2022' ~ $ELECTION_YEAR else '2026'
   aggregate:
     total_migration_individuals
-    california_migration_individuals
+    california_migration_individuals is (
+      pick california_migration_individuals
+      when count() { where: california.california_individuals is not null } > 0
+      else null
+    )
     vote_share_change_pp is (pick -vote_share_change when '2022' ~ $ELECTION_YEAR else vote_share_change) * 100
   limit: 300
 }

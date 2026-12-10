@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   MultiSelect,
   VegaChart,
@@ -19,6 +19,95 @@ const GRAY_LIGHT = "#94a3b8";
 const BORDER = "#e2e8f0";
 const BG_PAGE = "#f8fafc";
 const BG_CARD = "#ffffff";
+const HIGHLIGHT_GOLD = "#fbbf24";
+const HIGHLIGHT_AMBER_DARK = "#b45309";
+const MAP_FILTERED_OUT_FILL = "#e2e8f0";
+
+// Precompute Mercator SVG paths for all 254 Texas counties once at module load
+// so map rendering and hover interactions incur zero projection or Vega compilation cost.
+const MAP_W = 600;
+const MAP_H = 560;
+const MAP_PAD = 16;
+const DEG2RAD = Math.PI / 180;
+
+function projectMercatorPoint([lon, lat]) {
+  const x = lon * DEG2RAD;
+  const clampedLat = Math.max(-85, Math.min(85, lat));
+  const y = Math.log(Math.tan(Math.PI / 4 + (clampedLat * DEG2RAD) / 2));
+  return [x, -y];
+}
+
+const { TX_COUNTY_PATHS, TX_PATH_BY_FIPS } = (() => {
+  const entries = Object.entries(TX_COUNTY_GEOMS);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const projected = entries.map(([fips, geom]) => {
+    const polys = geom.type === "MultiPolygon" ? geom.coordinates : [geom.coordinates];
+    const pPolys = polys.map((poly) =>
+      poly.map((ring) =>
+        ring.map((pt) => {
+          const [px, py] = projectMercatorPoint(pt);
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+          return [px, py];
+        })
+      )
+    );
+    return [fips, pPolys];
+  });
+
+  const spanX = Math.max(1e-9, maxX - minX);
+  const spanY = Math.max(1e-9, maxY - minY);
+  const scale = Math.min((MAP_W - MAP_PAD * 2) / spanX, (MAP_H - MAP_PAD * 2) / spanY);
+  const offsetX = (MAP_W - spanX * scale) / 2 - minX * scale;
+  const offsetY = (MAP_H - spanY * scale) / 2 - minY * scale;
+
+  const byFips = {};
+  const list = projected.map(([fips, pPolys]) => {
+    const parts = [];
+    for (const poly of pPolys) {
+      for (const ring of poly) {
+        if (!ring.length) continue;
+        for (let i = 0; i < ring.length; i++) {
+          const sx = (ring[i][0] * scale + offsetX).toFixed(1);
+          const sy = (ring[i][1] * scale + offsetY).toFixed(1);
+          parts.push((i === 0 ? "M" : "L") + sx + " " + sy);
+        }
+        parts.push("Z");
+      }
+    }
+    const d = parts.join("");
+    byFips[fips] = d;
+    return { fips, d };
+  });
+  return { TX_COUNTY_PATHS: list, TX_PATH_BY_FIPS: byFips };
+})();
+
+const RGB_RED = [185, 28, 28];
+const RGB_MID = [248, 250, 252];
+const RGB_NAVY = [30, 58, 138];
+
+function lerpRgb(c1, c2, t) {
+  const u = Math.max(0, Math.min(1, t));
+  const r = Math.round(c1[0] + (c2[0] - c1[0]) * u);
+  const g = Math.round(c1[1] + (c2[1] - c1[1]) * u);
+  const b = Math.round(c1[2] + (c2[2] - c1[2]) * u);
+  return `rgb(${r},${g},${b})`;
+}
+
+// Diverging scale: Red (<=15% Dem) -> neutral white (50%) -> Navy (>=85% Dem)
+function demShareColor(share) {
+  if (share == null || !Number.isFinite(share)) return MAP_FILTERED_OUT_FILL;
+  if (share <= 0.15) return RED;
+  if (share >= 0.85) return NAVY;
+  if (share <= 0.5) return lerpRgb(RGB_RED, RGB_MID, (share - 0.15) / 0.35);
+  return lerpRgb(RGB_MID, RGB_NAVY, (share - 0.5) / 0.35);
+}
 
 const fmtInt = (v) => (v == null || Number.isNaN(Number(v)) ? "N/A" : Math.round(Number(v)).toLocaleString("en-US"));
 const fmtUsd = (v) =>
@@ -313,7 +402,331 @@ const SLIDER_CSS = `
   border: 2.5px solid #1e3a8a;
   box-shadow: 0 1px 2px rgba(0,0,0,0.2);
 }
+.tx-maps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+}
+.tx-freshness-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.tx-two-col-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 16px;
+}
+.tx-method-details {
+  margin-top: 6px;
+}
+.tx-method-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+}
+.tx-method-summary::-webkit-details-marker {
+  display: none;
+}
+.tx-method-summary::before {
+  content: "▸";
+  font-size: 11px;
+  transition: transform 0.15s ease;
+  display: inline-block;
+}
+.tx-method-details[open] .tx-method-summary::before {
+  transform: rotate(90deg);
+}
+.tx-method-summary:hover {
+  color: #0f294a;
+}
+.tx-method-summary:focus-visible {
+  outline: 2px solid #1e3a8a;
+  outline-offset: 2px;
+}
+@media (max-width: 960px) {
+  .tx-maps-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tx-freshness-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .tx-freshness-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 `;
+
+// Memoized base county paths layer so mouse moves never re-render all 254 polygons.
+const TexasMapBasePaths = memo(function TexasMapBasePaths({ countyDataByFips, yearKey }) {
+  return (
+    <g>
+      {TX_COUNTY_PATHS.map(({ fips, d }) => {
+        const rec = countyDataByFips.get(fips);
+        const fill = rec ? (yearKey === "2022" ? rec.color2022 : rec.color2026) : MAP_FILTERED_OUT_FILL;
+        return (
+          <path
+            key={fips}
+            data-fips={fips}
+            d={d}
+            fill={fill}
+            fillRule="evenodd"
+            stroke="#ffffff"
+            strokeWidth={0.7}
+            style={{ cursor: "pointer" }}
+          />
+        );
+      })}
+    </g>
+  );
+});
+
+const TexasMapTop10Layer = memo(function TexasMapTop10Layer({ top10FipsList }) {
+  if (!top10FipsList.length) return null;
+  return (
+    <g pointerEvents="none">
+      {top10FipsList.map((fips) => {
+        const d = TX_PATH_BY_FIPS[fips];
+        if (!d) return null;
+        return (
+          <React.Fragment key={fips}>
+            <path d={d} fill="none" fillRule="evenodd" stroke="#0f172a" strokeWidth={3.4} strokeLinejoin="round" />
+            <path d={d} fill="none" fillRule="evenodd" stroke={HIGHLIGHT_GOLD} strokeWidth={1.9} strokeLinejoin="round" />
+          </React.Fragment>
+        );
+      })}
+    </g>
+  );
+});
+
+function TexasCountySvgMap({
+  yearKey,
+  title,
+  badgeText,
+  badgeBg,
+  badgeColor,
+  countyDataByFips,
+  top10FipsList,
+  hoveredFips,
+  isHoverSource,
+  onHover,
+  onLeave,
+  onTap,
+}) {
+  const handlePointerMove = useCallback(
+    (e) => {
+      if (e.pointerType === "touch") return;
+      const fips = e.target?.getAttribute?.("data-fips");
+      if (fips) {
+        onHover(yearKey, fips, e.clientX, e.clientY);
+      } else {
+        onLeave();
+      }
+    },
+    [yearKey, onHover, onLeave]
+  );
+
+  const handleClick = useCallback(
+    (e) => {
+      const fips = e.target?.getAttribute?.("data-fips");
+      if (fips) {
+        onTap(yearKey, fips, e.clientX, e.clientY);
+      } else {
+        onLeave();
+      }
+    },
+    [yearKey, onTap, onLeave]
+  );
+
+  const hoveredPath = hoveredFips ? TX_PATH_BY_FIPS[hoveredFips] : null;
+
+  return (
+    <div
+      style={{
+        border: `1px solid ${BORDER}`,
+        borderRadius: 10,
+        background: "#ffffff",
+        padding: "12px 14px",
+        display: "flex",
+        flexDirection: "column",
+        minWidth: 0,
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          gap: 8,
+          marginBottom: 8,
+          minHeight: 40,
+        }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: NAVY_DARK, lineHeight: 1.25 }}>{title}</h3>
+          <div style={{ fontSize: 11.5, color: GRAY, marginTop: 2 }}>Democratic Vote Share by County</div>
+        </div>
+        <span
+          style={{
+            fontSize: 11,
+            fontWeight: 700,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: badgeBg,
+            color: badgeColor,
+            border: `1px solid ${BORDER}`,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
+          {badgeText}
+        </span>
+      </div>
+      <div style={{ width: "100%", aspectRatio: `${MAP_W} / ${MAP_H}`, position: "relative", marginTop: "auto" }}>
+        <svg
+          viewBox={`0 0 ${MAP_W} ${MAP_H}`}
+          role="img"
+          aria-label={title}
+          onPointerMove={handlePointerMove}
+          onPointerLeave={onLeave}
+          onClick={handleClick}
+          style={{ width: "100%", height: "100%", display: "block", userSelect: "none", touchAction: "manipulation" }}
+        >
+          <TexasMapBasePaths countyDataByFips={countyDataByFips} yearKey={yearKey} />
+          <TexasMapTop10Layer top10FipsList={top10FipsList} />
+          {hoveredPath && (
+            <path
+              d={hoveredPath}
+              fill="none"
+              fillRule="evenodd"
+              stroke="#0f172a"
+              strokeWidth={isHoverSource ? 2.6 : 1.9}
+              strokeDasharray={isHoverSource ? undefined : "4 2"}
+              strokeLinejoin="round"
+              pointerEvents="none"
+            />
+          )}
+        </svg>
+      </div>
+    </div>
+  );
+}
+
+function MapHoverTooltip({ hoverInfo, countyDataByFips }) {
+  if (!hoverInfo) return null;
+  const { yearKey, fips, x, y } = hoverInfo;
+  const rec = countyDataByFips.get(fips);
+  const is2022 = yearKey === "2022";
+
+  // Keep tooltip fully within the viewport
+  const winW = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const winH = typeof window !== "undefined" ? window.innerHeight : 800;
+  const tooltipW = 305;
+  const tooltipH = rec ? 295 : 85;
+  const left = x + 16 + tooltipW > winW - 8 ? Math.max(8, x - tooltipW - 14) : x + 16;
+  const top = y + 14 + tooltipH > winH - 8 ? Math.max(8, winH - tooltipH - 8) : Math.max(8, y + 14);
+
+  return (
+    <div
+      role="status"
+      style={{
+        position: "fixed",
+        left,
+        top,
+        width: tooltipW,
+        zIndex: 9999,
+        pointerEvents: "none",
+        background: "rgba(15, 23, 42, 0.96)",
+        color: "#f8fafc",
+        borderRadius: 8,
+        padding: "10px 12px",
+        boxShadow: "0 10px 25px rgba(15, 23, 42, 0.35)",
+        border: "1px solid rgba(148, 163, 184, 0.35)",
+        fontSize: 12,
+        lineHeight: 1.45,
+      }}
+    >
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 4 }}>
+        <strong style={{ fontSize: 13.5, color: "#ffffff" }}>
+          {rec ? rec.county_name : `FIPS ${fips}`}
+        </strong>
+        <span style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap" }}>FIPS {fips}</span>
+      </div>
+      {!rec ? (
+        <div style={{ color: "#cbd5e1", fontSize: 11.5 }}>
+          Excluded by active County or Median Household Income filter.
+        </div>
+      ) : (
+        <>
+          <div style={{ fontSize: 11, fontWeight: 700, color: is2022 ? "#93c5fd" : "#fde68a", marginBottom: 6 }}>
+            {is2022 ? "2022 General Election" : "2026 Governor (Preliminary / Unofficial)"}
+            {rec.top10Rank != null && (
+              <span
+                style={{
+                  marginLeft: 6,
+                  padding: "1px 6px",
+                  borderRadius: 999,
+                  background: "rgba(251, 191, 36, 0.22)",
+                  color: "#fde68a",
+                  border: "1px solid rgba(251, 191, 36, 0.5)",
+                }}
+              >
+                ★ Top 10 Increase (#{rec.top10Rank})
+              </span>
+            )}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "2px 10px" }}>
+            <span style={{ color: "#cbd5e1" }}>Total Votes ({is2022 ? "2022" : "2026 Prelim."}):</span>
+            <strong>{is2022 ? rec.total_2022_fmt : rec.total_2026_fmt}</strong>
+            <span style={{ color: "#cbd5e1" }}>Democratic Votes:</span>
+            <strong>
+              {is2022 ? rec.dem_2022_fmt : rec.dem_2026_fmt} ({is2022 ? rec.dem_share_2022_fmt : rec.dem_share_2026_fmt})
+            </strong>
+            <span style={{ color: "#cbd5e1" }}>Republican Votes:</span>
+            <strong>
+              {is2022 ? rec.rep_2022_fmt : rec.rep_2026_fmt} ({is2022 ? rec.rep_share_2022_fmt : rec.rep_share_2026_fmt})
+            </strong>
+            <span style={{ color: "#cbd5e1" }}>Other Votes:</span>
+            <strong>{is2022 ? rec.other_2022_fmt : rec.other_2026_fmt}</strong>
+          </div>
+          <div
+            style={{
+              marginTop: 6,
+              paddingTop: 6,
+              borderTop: "1px solid rgba(148, 163, 184, 0.25)",
+              display: "grid",
+              gridTemplateColumns: "1fr auto",
+              gap: "2px 10px",
+            }}
+          >
+            <span style={{ color: "#cbd5e1" }}>2022 → 2026 Dem Change:</span>
+            <strong style={{ color: rec.vote_share_change_pp >= 0 ? "#93c5fd" : "#fca5a5" }}>
+              {rec.change_pp_fmt} ({rec.dem_share_2022_fmt} → {rec.dem_share_2026_fmt})
+            </strong>
+            <span style={{ color: "#cbd5e1" }}>Median Household Income:</span>
+            <strong>{rec.income_fmt}</strong>
+            <span style={{ color: "#cbd5e1" }}>Total Migration (Indiv.):</span>
+            <strong>{rec.migration_fmt}</strong>
+            <span style={{ color: "#cbd5e1" }}>California Migration (Indiv.):</span>
+            <strong>{rec.california_fmt}</strong>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 export default function TexasElectionDashboard({ givens }) {
   const { set: setYear } = useGiven("ELECTION_YEAR");
@@ -332,130 +745,176 @@ export default function TexasElectionDashboard({ givens }) {
   const hasIncomeFilter = Boolean(givens?.INCOME_RANGE);
   const isFiltered = hasCountyFilter || hasIncomeFilter;
 
+  const mapGivens = useMemo(
+    () => ({ COUNTY: givens?.COUNTY ?? "", INCOME_RANGE: givens?.INCOME_RANGE ?? "" }),
+    [givens?.COUNTY, givens?.INCOME_RANGE]
+  );
+
   const { rows: kpiRows, loading: kpiLoading, error: kpiError } = useQuery({ query: "kpi_summary", givens });
-  const { rows: mapRows, loading: mapLoading, error: mapError } = useQuery({ query: "county_map_data", givens });
+  const { rows: mapRows, loading: mapLoading, error: mapError } = useQuery({ query: "county_map_data", givens: mapGivens });
+  const { rows: top10ShiftRows } = useQuery({ query: "top_10_shift_counties", givens: {} });
   const { rows: topRows, loading: topLoading, error: topError } = useQuery({ query: "top_counties", givens });
-  const { rows: divRows, loading: divLoading, error: divError } = useQuery({ query: "vote_share_diverging", givens });
+  const { rows: divRows, loading: divLoading, error: divError } = useQuery({ query: "vote_share_diverging", givens: mapGivens });
   const { rows: breakdownRows, loading: breakdownLoading, error: breakdownError } = useQuery({ query: "vote_breakdown", givens });
   const { rows: migRows, loading: migLoading, error: migError } = useQuery({ query: "migration_scatter", givens });
   const { rows: caRows, loading: caLoading, error: caError } = useQuery({ query: "california_scatter", givens });
   const { rows: incRows, loading: incLoading, error: incError } = useQuery({ query: "income_scatter", givens });
-  const { rows: metaRows } = useQuery({ query: "race_meta", givens: {} });
-  const { rows: reportingRows } = useQuery({ query: "county_reporting_status", givens: {} });
+  const { rows: metaRows, loading: metaLoading, error: metaError } = useQuery({ query: "race_meta", givens: {} });
+  const { rows: reportingRows, loading: reportingLoading, error: reportingError } = useQuery({ query: "county_reporting_status", givens: {} });
 
   const kpi = kpiRows?.[0] ?? null;
   const raceMeta = metaRows?.[0] ?? null;
   const reporting = reportingRows?.[0] ?? null;
 
-  const fmtUtc = (iso) => {
-    if (!iso) return "Unavailable";
+  const fmtCentral = (iso, { dateOnly = false } = {}) => {
+    if (!iso) return null;
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+    if (dateOnly) {
+      return new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Chicago",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }).format(d);
+    }
+    const formatted = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/Chicago",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(d);
+    return `${formatted} CT`;
   };
 
-  const raceStatusRaw = String(raceMeta?.status || "called").toLowerCase();
-  const isOfficiallyCertified = raceStatusRaw === "final";
+  const fmtUtcTitle = (iso) => {
+    if (!iso) return undefined;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const utcStr = new Intl.DateTimeFormat("en-US", {
+      timeZone: "UTC",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZoneName: "short",
+    }).format(d);
+    return `${utcStr} (${iso})`;
+  };
+
+  const hasMetaError = Boolean(metaError) || (!metaLoading && !raceMeta);
+  const raceStatusRaw = raceMeta?.status ? String(raceMeta.status).toLowerCase() : "";
+  const isOfficiallyCertified = raceStatusRaw === "final" || raceStatusRaw === "certified";
   const isCalledByCtm = raceStatusRaw === "called";
-  const statusBadgeText = isOfficiallyCertified
-    ? "Officially Certified (Final)"
-    : isCalledByCtm
-    ? "Called by Call the Map · Preliminary / Unofficial"
-    : "Preliminary / Counting (Uncalled)";
+  const statusBadgeText = hasMetaError
+    ? "Metadata Unavailable"
+    : !raceMeta
+    ? "Loading Status"
+    : isOfficiallyCertified
+    ? "Officially Certified"
+    : "Preliminary / Unofficial";
 
-  // 1. Build 254 Texas county GeoJSON features merged with query rows
-  const mapFeatures = useMemo(() => {
-    const byFips = new Map();
-    for (const r of mapRows || []) {
-      byFips.set(String(r.fips).padStart(5, "0"), r);
-    }
-    return Object.entries(TX_COUNTY_GEOMS).map(([fips, geometry]) => {
-      const r = byFips.get(fips);
-      if (!r) {
-        return {
-          type: "Feature",
-          id: fips,
-          geometry,
-          properties: {
-            fips,
-            county_name: `FIPS ${fips} (filtered out)`,
-            in_filter: false,
-            democratic_vote_share: null,
-          },
-        };
-      }
-      return {
-        type: "Feature",
-        id: fips,
-        geometry,
-        properties: {
-          fips,
-          county_name: r.county_name,
-          in_filter: true,
-          democratic_vote_share: Number(r.democratic_vote_share),
-          total_votes_fmt: fmtInt(r.total_votes),
-          democratic_votes_fmt: fmtInt(r.democratic_votes),
-          republican_votes_fmt: fmtInt(r.republican_votes),
-          other_votes_fmt: isPreliminary ? fmtInt(r.other_votes) : `${fmtInt(r.other_votes)} (implied)`,
-          dem_share_fmt: fmtPct(r.democratic_vote_share, 1),
-          rep_share_fmt: fmtPct(r.republican_vote_share, 1),
-          income_fmt: fmtUsd(r.median_household_income),
-          migration_fmt: r.total_migration_individuals != null ? fmtInt(r.total_migration_individuals) : "Not reported",
-          california_fmt: r.california_migration_individuals != null ? fmtInt(r.california_migration_individuals) : "Not disclosed (<threshold)",
-        },
-      };
-    });
-  }, [mapRows, isPreliminary]);
-
-  const mapSpec = useMemo(
-    () => ({
-      height: 520,
-      padding: { top: 8, left: 8, right: 8, bottom: 8 },
-      projection: { type: "mercator" },
-      layer: [
-        {
-          mark: { type: "geoshape", fill: "#e2e8f0", stroke: "#ffffff", strokeWidth: 0.7 },
-          encoding: {
-            tooltip: [
-              { field: "properties.county_name", type: "nominal", title: "County" },
-              { field: "properties.fips", type: "nominal", title: "FIPS" },
-            ],
-          },
-        },
-        {
-          transform: [{ filter: "datum.properties.in_filter == true" }],
-          mark: { type: "geoshape", stroke: "#ffffff", strokeWidth: 0.7 },
-          encoding: {
-            color: {
-              field: "properties.democratic_vote_share",
-              type: "quantitative",
-              title: `${selectedYear} Dem Vote Share`,
-              scale: {
-                domain: [0.15, 0.5, 0.85],
-                range: [RED, "#f8fafc", NAVY],
-                clamp: true,
-              },
-              legend: { format: ".0%", orient: "bottom-left", gradientLength: 200 },
-            },
-            tooltip: [
-              { field: "properties.county_name", type: "nominal", title: "County" },
-              { field: "properties.fips", type: "nominal", title: "FIPS Code" },
-              { field: "properties.total_votes_fmt", type: "nominal", title: `Total Votes (${yearTag})` },
-              { field: "properties.democratic_votes_fmt", type: "nominal", title: "Democratic Votes" },
-              { field: "properties.republican_votes_fmt", type: "nominal", title: "Republican Votes" },
-              { field: "properties.other_votes_fmt", type: "nominal", title: "Other Votes" },
-              { field: "properties.dem_share_fmt", type: "nominal", title: "Democratic Share" },
-              { field: "properties.rep_share_fmt", type: "nominal", title: "Republican Share" },
-              { field: "properties.income_fmt", type: "nominal", title: "Median Household Income" },
-              { field: "properties.migration_fmt", type: "nominal", title: "Total Migration (Indiv.)" },
-              { field: "properties.california_fmt", type: "nominal", title: "California Migration (Indiv.)" },
-            ],
-          },
-        },
-      ],
-    }),
-    [selectedYear, yearTag]
+  // Preserve statewide count of counties reporting votes (> 0 total votes) even when filtered
+  const statewideReportingRef = useRef(null);
+  const filteredWithVotesCount = useMemo(
+    () => (mapRows || []).filter((r) => Number(r.total_votes_2026) > 0).length,
+    [mapRows]
   );
+  if (!isFiltered && (mapRows || []).length > 0) {
+    statewideReportingRef.current = filteredWithVotesCount;
+  }
+  const reportingStatusText = useMemo(() => {
+    if (reportingError) return "Status unavailable";
+    if (reportingLoading || !reporting) return "Loading...";
+    const finishedYes = Number(reporting.finished_yes_counties ?? 0);
+    const totalCounties = Number(reporting.county_count ?? 254);
+    const finalText = finishedYes === 0 ? "none marked final" : `${fmtInt(finishedYes)} marked final`;
+    const statewideReporting = statewideReportingRef.current;
+    if (statewideReporting != null) {
+      return statewideReporting === totalCounties
+        ? `${fmtInt(statewideReporting)} counties reporting · ${finalText}`
+        : `${fmtInt(statewideReporting)} of ${fmtInt(totalCounties)} counties reporting · ${finalText}`;
+    }
+    if ((mapRows || []).length > 0) {
+      return `${fmtInt(filteredWithVotesCount)} of ${fmtInt(mapRows.length)} selected counties reporting · ${finalText}`;
+    }
+    return `${fmtInt(totalCounties)} counties · ${finalText}`;
+  }, [reportingError, reportingLoading, reporting, mapRows, filteredWithVotesCount]);
+
+  const top10RankByFips = useMemo(() => {
+    const rankMap = new Map();
+    (top10ShiftRows || []).forEach((r, idx) => {
+      const fips = String(r.fips).padStart(5, "0");
+      if (Number(r.vote_share_change_pp) > 0) {
+        rankMap.set(fips, idx + 1);
+      }
+    });
+    return rankMap;
+  }, [top10ShiftRows]);
+
+  // 1. Pre-format county map data once per query update (never on hover)
+  const { countyDataByFips, top10VisibleFips, allFilteredIncreased } = useMemo(() => {
+    const byFips = new Map();
+    const top10Visible = [];
+    let anyNegative = false;
+    for (const r of mapRows || []) {
+      const fips = String(r.fips).padStart(5, "0");
+      const share22 = Number(r.democratic_vote_share_2022);
+      const share26 = Number(r.democratic_vote_share_2026);
+      const changePp = Number(r.vote_share_change_pp);
+      if (Number.isFinite(changePp) && changePp < 0) anyNegative = true;
+      const top10Rank = top10RankByFips.get(fips) ?? null;
+      if (top10Rank != null) top10Visible.push(fips);
+      byFips.set(fips, {
+        fips,
+        county_name: r.county_name,
+        color2022: demShareColor(share22),
+        color2026: demShareColor(share26),
+        vote_share_change_pp: changePp,
+        change_pp_fmt: fmtPp(changePp),
+        top10Rank,
+        total_2022_fmt: fmtInt(r.total_votes_2022),
+        dem_2022_fmt: fmtInt(r.democratic_votes_2022),
+        rep_2022_fmt: fmtInt(r.republican_votes_2022),
+        other_2022_fmt: `${fmtInt(r.other_votes_2022)} (implied)`,
+        dem_share_2022_fmt: fmtPct(share22, 1),
+        rep_share_2022_fmt: fmtPct(r.republican_vote_share_2022, 1),
+        total_2026_fmt: fmtInt(r.total_votes_2026),
+        dem_2026_fmt: fmtInt(r.democratic_votes_2026),
+        rep_2026_fmt: fmtInt(r.republican_votes_2026),
+        other_2026_fmt: fmtInt(r.other_votes_2026),
+        dem_share_2026_fmt: fmtPct(share26, 1),
+        rep_share_2026_fmt: fmtPct(r.republican_vote_share_2026, 1),
+        income_fmt: fmtUsd(r.median_household_income),
+        migration_fmt: r.total_migration_individuals != null ? fmtInt(r.total_migration_individuals) : "Not reported",
+        california_fmt: r.california_migration_individuals != null ? fmtInt(r.california_migration_individuals) : "Not disclosed (<threshold)",
+      });
+    }
+    return {
+      countyDataByFips: byFips,
+      top10VisibleFips: top10Visible,
+      allFilteredIncreased: (mapRows || []).length > 0 && !anyNegative,
+    };
+  }, [mapRows, top10RankByFips]);
+
+  const [hoverInfo, setHoverInfo] = useState(null);
+  const handleMapHover = useCallback((yearKey, fips, x, y) => {
+    setHoverInfo((prev) => {
+      if (prev && prev.yearKey === yearKey && prev.fips === fips && prev.x === x && prev.y === y) return prev;
+      return { yearKey, fips, x, y };
+    });
+  }, []);
+  const handleMapLeave = useCallback(() => {
+    setHoverInfo(null);
+  }, []);
+  const handleMapTap = useCallback((yearKey, fips, x, y) => {
+    setHoverInfo((prev) =>
+      prev && prev.yearKey === yearKey && prev.fips === fips ? null : { yearKey, fips, x, y }
+    );
+  }, []);
 
   // 2. Top 10 Counties Stacked Horizontal Bar data
   const topChartRows = useMemo(() => {
@@ -648,11 +1107,11 @@ export default function TexasElectionDashboard({ givens }) {
             color: {
               field: "direction",
               type: "nominal",
-              title: "Direction (2022 to 2026)",
-              scale: {
-                domain: ["Increase", "Decrease"],
-                range: [NAVY, RED],
-              },
+              title: divergingStats.negCount === 0 ? "Direction (All Increased)" : "Direction (2022 to 2026)",
+              scale:
+                divergingStats.negCount === 0
+                  ? { domain: ["Increase"], range: [NAVY] }
+                  : { domain: ["Increase", "Decrease"], range: [NAVY, RED] },
               legend: { orient: "top" },
             },
             tooltip: [
@@ -900,6 +1359,51 @@ export default function TexasElectionDashboard({ givens }) {
   const changePp = kpi?.vote_share_change_pp != null ? Number(kpi.vote_share_change_pp) : null;
   const changePositive = changePp != null && changePp >= 0;
 
+  const migSubtitle = useMemo(() => {
+    if (migChartRows.length < 2 || migR == null) {
+      return "Not enough counties with reported domestic migration data in the current selection to measure a relationship.";
+    }
+    if (Math.abs(migR) < 0.15) {
+      return selectedYear === "2026"
+        ? "There was virtually no relationship between the total number of people moving into a Texas county and how much Democratic vote share changed. Counties receiving more newcomers did not consistently see larger or smaller increases in Democratic support."
+        : `There was virtually no relationship between the total number of people moving into a Texas county and how much Democratic vote share changed (${comparisonLabel}). Counties receiving more newcomers did not consistently see larger or smaller shifts in Democratic support.`;
+    }
+    return `In this filtered selection (${migChartRows.length} counties), counties receiving more newcomers generally saw ${
+      migR > 0
+        ? selectedYear === "2026"
+          ? "larger increases"
+          : "larger differences"
+        : selectedYear === "2026"
+        ? "smaller increases"
+        : "smaller differences"
+    } in Democratic vote share (r = ${migR >= 0 ? "+" : ""}${migR.toFixed(2)}), though newcomers did not necessarily cause those shifts or vote a particular way.`;
+  }, [migChartRows.length, migR, selectedYear, comparisonLabel]);
+
+  const caSubtitle = useMemo(() => {
+    if (caChartRows.length < 2 || caR == null) {
+      return "Not enough counties with disclosed California migration in the current selection to measure a relationship.";
+    }
+    if (selectedYear === "2026" && caR <= -0.15) {
+      return "Texas counties where a larger share of newcomers came from California generally saw smaller increases in Democratic vote share between 2022 and 2026. In other words, counties receiving more California newcomers did not necessarily become more Democratic.";
+    }
+    if (selectedYear === "2022" && caR >= 0.15) {
+      return `Texas counties where a larger share of newcomers came from California generally saw smaller increases in Democratic vote share between 2022 and 2026 (shown inverted as ${comparisonLabel}, r = +${caR.toFixed(2)}). In other words, counties receiving more California newcomers did not necessarily become more Democratic.`;
+    }
+    return `In this filtered selection (${caChartRows.length} disclosed counties), counties with a larger share of newcomers from California did not consistently see larger or smaller changes in Democratic vote share (r = ${caR >= 0 ? "+" : ""}${caR.toFixed(2)}), and did not necessarily become more Democratic.`;
+  }, [caChartRows.length, caR, selectedYear, comparisonLabel]);
+
+  const incSubtitle = useMemo(() => {
+    if (incChartRows.length < 2 || incR == null) {
+      return "Not enough counties in the current selection to measure an income-vote relationship.";
+    }
+    if (Math.abs(incR) < 0.15) {
+      return `Higher-income counties didn't vote much differently than lower-income ones; the near-zero correlation (r = ${incR.toFixed(2)}) shows income alone doesn't explain the ${selectedYear} vote.`;
+    }
+    return `In this filtered selection (${incChartRows.length} counties), higher-income counties tended to show a ${
+      incR > 0 ? "higher" : "lower"
+    } Democratic vote share in ${selectedYear} (r = ${incR >= 0 ? "+" : ""}${incR.toFixed(2)}), showing that income alone doesn't tell the whole story of how counties voted.`;
+  }, [incChartRows.length, incR, selectedYear]);
+
   return (
     <div
       style={{
@@ -954,92 +1458,161 @@ export default function TexasElectionDashboard({ givens }) {
             </div>
           </div>
 
-          <div
-            style={{
-              marginTop: 14,
-              padding: "10px 14px",
-              borderRadius: 8,
-              background: isOfficiallyCertified ? "rgba(16, 185, 129, 0.18)" : "rgba(185, 28, 28, 0.25)",
-              border: isOfficiallyCertified ? "1px solid rgba(110, 231, 183, 0.5)" : "1px solid rgba(252, 165, 165, 0.5)",
-              fontSize: 12.5,
-              color: "#f8fafc",
-              lineHeight: 1.5,
-              display: "flex",
-              flexDirection: "column",
-              gap: 6,
-            }}
-          >
-            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <span
-                style={{
-                  fontSize: 11,
-                  fontWeight: 700,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em",
-                  padding: "2px 8px",
-                  borderRadius: 999,
-                  background: isOfficiallyCertified ? "#065f46" : "#991b1b",
-                  color: "#ffffff",
-                  border: "1px solid rgba(255,255,255,0.28)",
-                }}
-              >
-                {statusBadgeText}
-              </span>
-              <span>
-                {isOfficiallyCertified ? (
-                  <>2026 Texas gubernatorial results are <strong>officially certified</strong>.</>
-                ) : isCalledByCtm ? (
-                  <>
-                    <strong>Preliminary / Unofficial Results:</strong> Call the Map called{" "}
-                    <strong>{raceMeta?.winner_name || "Gina Hinojosa"}</strong> ({raceMeta?.winner_party || "D"}) on{" "}
-                    {fmtUtc(raceMeta?.called_utc)},{" "}
-                    <strong>but 2026 counts remain preliminary/unofficial until state certification</strong>.
-                  </>
-                ) : (
-                  <>
-                    <strong>Preliminary / Unofficial Results:</strong> 2026 counts are still in progress and have not been
-                    called or certified.
-                  </>
-                )}
-              </span>
-            </div>
-
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px", fontSize: 12, color: "#e2e8f0" }}>
-              <span>
-                <strong>Last Source Update (<code>count_updated_utc</code>):</strong>{" "}
-                {fmtUtc(raceMeta?.count_updated_utc)}
-              </span>
-              <span>
-                <strong>Source Checked (<code>source_read_utc</code>):</strong>{" "}
-                {fmtUtc(raceMeta?.source_read_utc)}
-              </span>
-              <span>
-                <strong>Data Retrieved:</strong> {fmtUtc(raceMeta?.retrieved_utc)}
-              </span>
-              <span>
-                <strong>County Reporting (<code>finished</code>):</strong>{" "}
-                {reporting
-                  ? `${fmtInt(reporting.finished_yes_counties)} marked final · ${fmtInt(reporting.finished_no_counties)} counting · ${fmtInt(reporting.finished_unspecified_counties)} unreported by source (treated as preliminary)`
-                  : "Loading..."}
-              </span>
-            </div>
-
-            <div style={{ fontSize: 11.5, color: "#cbd5e1" }}>
-              <strong>Source &amp; Notes:</strong> {raceMeta?.source_name || "Texas Secretary of State"} via{" "}
-              <a
-                href="https://www.callthemap.com/results/governors/texas"
-                target="_blank"
-                rel="noreferrer"
-                style={{ color: "#ffffff", textDecoration: "underline" }}
-              >
-                Call the Map
-              </a>{" "}
-              (CC BY 4.0). 2022 Republican shares use actual Greg Abbott candidate votes; 2022 third-party rows are
-              omitted from the 2022 source file, so 2022 total and other votes are derived from{" "}
-              <code>democratic_votes / democrat_vote_share</code>.
-            </div>
-          </div>
         </header>
+
+        {/* 1b. Compact status banner + collapsible Data & methodology section */}
+        <section
+          aria-label="Data Freshness and Reporting Status"
+          style={{
+            background: BG_CARD,
+            border: `1px solid ${hasMetaError ? "#fca5a5" : isOfficiallyCertified ? "#86efac" : BORDER}`,
+            borderLeft: `4px solid ${hasMetaError ? RED : isOfficiallyCertified ? "#059669" : RED}`,
+            borderRadius: 10,
+            padding: "10px 16px",
+            boxShadow: "0 1px 3px rgba(15, 41, 74, 0.05)",
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 10px" }}>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                textTransform: "uppercase",
+                letterSpacing: "0.04em",
+                padding: "2px 9px",
+                borderRadius: 999,
+                background: hasMetaError ? "#991b1b" : isOfficiallyCertified ? "#065f46" : RED,
+                color: "#ffffff",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+              }}
+            >
+              {statusBadgeText}
+            </span>
+            <span style={{ fontSize: 13, color: "#0f172a", lineHeight: 1.45 }}>
+              {hasMetaError ? (
+                <strong style={{ color: RED }}>
+                  2026 source metadata is unavailable ({metaError || "missing metadata"}). Treat counts as unofficial.
+                </strong>
+              ) : !raceMeta ? (
+                "Loading 2026 election status..."
+              ) : isOfficiallyCertified ? (
+                <>
+                  2026 Texas gubernatorial results are <strong>officially certified</strong>
+                  {raceMeta.count_updated_utc ? (
+                    <>
+                      {" · "}Data as of{" "}
+                      <span title={fmtUtcTitle(raceMeta.count_updated_utc)}>
+                        {fmtCentral(raceMeta.count_updated_utc)}
+                      </span>
+                    </>
+                  ) : null}
+                  .
+                </>
+              ) : isCalledByCtm ? (
+                <>
+                  Call the Map called <strong>{raceMeta.winner_name || "N/A"}</strong> ({raceMeta.winner_party || "N/A"}) on{" "}
+                  <span title={fmtUtcTitle(raceMeta.called_utc)}>
+                    {fmtCentral(raceMeta.called_utc, { dateOnly: true }) || "Unavailable"}
+                  </span>
+                  {" · "}Data as of{" "}
+                  <span title={fmtUtcTitle(raceMeta.count_updated_utc)}>
+                    {fmtCentral(raceMeta.count_updated_utc) || "Unavailable"}
+                  </span>
+                  {" · "}Not yet certified by the State of Texas
+                </>
+              ) : (
+                <>
+                  2026 counts are still being reported
+                  {raceMeta.count_updated_utc ? (
+                    <>
+                      {" · "}Data as of{" "}
+                      <span title={fmtUtcTitle(raceMeta.count_updated_utc)}>
+                        {fmtCentral(raceMeta.count_updated_utc)}
+                      </span>
+                    </>
+                  ) : null}
+                  {" · "}Not yet certified by the State of Texas
+                </>
+              )}
+            </span>
+          </div>
+
+          <details className="tx-method-details">
+            <summary className="tx-method-summary">Data &amp; methodology</summary>
+            <div
+              style={{
+                marginTop: 10,
+                paddingTop: 10,
+                borderTop: `1px solid ${BORDER}`,
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+              }}
+            >
+              <div className="tx-freshness-grid">
+                <div style={{ background: "#f8fafc", border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 10px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: GRAY }}>
+                    Last dashboard refresh
+                  </div>
+                  <div
+                    title={fmtUtcTitle(raceMeta?.retrieved_utc)}
+                    style={{ fontSize: 12.5, fontWeight: 700, color: !raceMeta?.retrieved_utc && !metaLoading ? RED : NAVY_DARK, marginTop: 2 }}
+                  >
+                    {metaLoading ? "Loading..." : fmtCentral(raceMeta?.retrieved_utc) || "Unavailable"}
+                  </div>
+                </div>
+
+                <div style={{ background: "#f8fafc", border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 10px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: GRAY }}>
+                    2026 data timestamp
+                  </div>
+                  <div
+                    title={fmtUtcTitle(raceMeta?.count_updated_utc)}
+                    style={{ fontSize: 12.5, fontWeight: 700, color: !raceMeta?.count_updated_utc && !metaLoading ? RED : NAVY_DARK, marginTop: 2 }}
+                  >
+                    {metaLoading ? "Loading..." : fmtCentral(raceMeta?.count_updated_utc) || "Unavailable"}
+                  </div>
+                </div>
+
+                <div style={{ background: "#f8fafc", border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 10px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: GRAY }}>
+                    Upstream source checked
+                  </div>
+                  <div
+                    title={fmtUtcTitle(raceMeta?.source_read_utc)}
+                    style={{ fontSize: 12.5, fontWeight: 700, color: NAVY_DARK, marginTop: 2 }}
+                  >
+                    {metaLoading ? "Loading..." : fmtCentral(raceMeta?.source_read_utc) || "Unavailable"}
+                  </div>
+                </div>
+
+                <div style={{ background: "#f8fafc", border: `1px solid ${BORDER}`, borderRadius: 8, padding: "8px 10px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: GRAY }}>
+                    County reporting status
+                  </div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, color: NAVY_DARK, marginTop: 2 }}>
+                    {reportingStatusText}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ fontSize: 12, color: GRAY, lineHeight: 1.5 }}>
+                2026 results come from the {raceMeta?.source_name || "Texas Secretary of State"} via{" "}
+                <a
+                  href="https://www.callthemap.com/results/governors/texas"
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: NAVY, textDecoration: "underline", fontWeight: 600 }}
+                >
+                  Call the Map
+                </a>{" "}
+                (CC BY 4.0). The dashboard refreshes automatically once a day (not in real time) whenever updated 2026 counts or status changes are published.
+                2022 Republican vote shares use reported Greg Abbott vote totals; 2022 totals and other-candidate votes are derived from the Democratic vote count and Democratic vote share because third-party rows are missing from the 2022 source file.
+              </div>
+            </div>
+          </details>
+        </section>
 
         {/* 2. Three interactive filter menus */}
         <section
@@ -1170,32 +1743,112 @@ export default function TexasElectionDashboard({ givens }) {
           />
         </section>
 
-        {/* 4. Large Texas county election map (centerpiece) */}
+        {/* 4. Side-by-side 2022 vs. 2026 Texas county election maps */}
         <Card
-          title={`Texas County Gubernatorial Election Map — ${yearTag}`}
-          subtitle={`All 254 Texas counties matched by 5-digit FIPS code and shaded by Democratic vote share (${yearTag}). Hover over any county for full vote, income, and migration details.`}
-          badge={isPreliminary ? "2026 Preliminary / Unofficial" : "2022 General Election"}
+          title="Texas County Democratic Vote Share: 2022 vs. 2026 Side-by-Side"
+          subtitle="Compare all 254 Texas counties matched by 5-digit FIPS code using the same diverging color scale. Outlined counties highlight the 10 counties with the largest percentage-point increases from 2022 to 2026 (2026 minus 2022)."
+          badge="2022 vs. 2026 Comparison"
           footer={
-            isFiltered
-              ? "Counties excluded by active County or Median Household Income filters are shown in neutral light gray."
-              : "Diverging scale: Red (<50% Democratic / higher Republican share) through neutral white (50%) to Navy (>50% Democratic share)."
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontWeight: 700, color: NAVY_DARK }}>Dem Vote Share:</span>
+                  <span>15%</span>
+                  <div
+                    aria-label="Color scale from 15% Democratic (red) through 50% (white) to 85% Democratic (navy)"
+                    style={{
+                      width: 180,
+                      height: 12,
+                      borderRadius: 999,
+                      border: "1px solid #cbd5e1",
+                      background: `linear-gradient(90deg, ${RED} 0%, #f8fafc 50%, ${NAVY} 100%)`,
+                    }}
+                  />
+                  <span>85%</span>
+                  <span style={{ color: GRAY }}>(Red = &lt;50% Dem, White = 50%, Navy = &gt;50% Dem)</span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <span
+                      style={{
+                        display: "inline-block",
+                        width: 14,
+                        height: 14,
+                        borderRadius: 3,
+                        background: "#f8fafc",
+                        border: `2.5px solid ${HIGHLIGHT_AMBER_DARK}`,
+                        boxShadow: `inset 0 0 0 1.5px ${HIGHLIGHT_GOLD}`,
+                      }}
+                    />
+                    <strong style={{ color: NAVY_DARK }}>
+                      Top 10 Largest Increases (2022 → 2026)
+                      {isFiltered ? ` · ${top10VisibleFips.length} of 10 in filter` : ""}
+                    </strong>
+                  </span>
+                  {isFiltered && (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <span
+                        style={{
+                          display: "inline-block",
+                          width: 12,
+                          height: 12,
+                          borderRadius: 2,
+                          background: MAP_FILTERED_OUT_FILL,
+                          border: "1px solid #cbd5e1",
+                        }}
+                      />
+                      <span>Excluded by filter</span>
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div>
+                {allFilteredIncreased
+                  ? "Every county in the current view increased in Democratic vote share from 2022 to 2026; highlighted outlines mark the 10 counties with the largest percentage-point increases statewide. Hover (or tap on mobile) any county for full 2022/2026 votes, exact percentage-point change, income, and migration details."
+                  : "Highlighted outlines mark the 10 counties with the largest percentage-point increases in Democratic vote share from 2022 to 2026 statewide. Hover (or tap on mobile) any county for full vote, exact percentage-point change, income, and migration details."}
+              </div>
+            </div>
           }
         >
           {mapError ? (
             <div style={{ color: RED }}>{mapError}</div>
           ) : (
-            <VegaChart spec={mapSpec} data={mapFeatures} style={{ opacity: mapLoading ? 0.5 : 1 }} />
+            <div className="tx-maps-grid" style={{ opacity: mapLoading ? 0.55 : 1, transition: "opacity 0.15s" }}>
+              <TexasCountySvgMap
+                yearKey="2022"
+                title="2022 Election"
+                badgeText="2022 General Election"
+                badgeBg="#eff6ff"
+                badgeColor={NAVY_DARK}
+                countyDataByFips={countyDataByFips}
+                top10FipsList={top10VisibleFips}
+                hoveredFips={hoverInfo?.fips ?? null}
+                isHoverSource={hoverInfo?.yearKey === "2022"}
+                onHover={handleMapHover}
+                onLeave={handleMapLeave}
+                onTap={handleMapTap}
+              />
+              <TexasCountySvgMap
+                yearKey="2026"
+                title="2026 Election (Preliminary)"
+                badgeText="2026 Preliminary / Unofficial"
+                badgeBg="#fef2f2"
+                badgeColor={RED}
+                countyDataByFips={countyDataByFips}
+                top10FipsList={top10VisibleFips}
+                hoveredFips={hoverInfo?.fips ?? null}
+                isHoverSource={hoverInfo?.yearKey === "2026"}
+                onHover={handleMapHover}
+                onLeave={handleMapLeave}
+                onTap={handleMapTap}
+              />
+            </div>
           )}
+          <MapHoverTooltip hoverInfo={hoverInfo} countyDataByFips={countyDataByFips} />
         </Card>
 
         {/* 5. Top 10 counties by total votes & Statewide / Filtered vote breakdown */}
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))",
-            gap: 16,
-          }}
-        >
+        <div className="tx-two-col-grid">
           <Card
             title={`Top 10 Counties by Total Votes — ${yearTag}`}
             subtitle="Stacked by Democratic, Republican, and Other votes, sorted from highest to lowest total votes."
@@ -1236,13 +1889,21 @@ export default function TexasElectionDashboard({ givens }) {
 
         {/* 6. Democratic vote-share change diverging bar chart (always 2026 minus 2022) */}
         <Card
-          title="Largest Shifts in Democratic Vote Share (2026 minus 2022)"
-          subtitle="Top 10 county increases (right, navy) and top 10 decreases (left, red) in Democratic vote share from 2022 to 2026, measured in percentage points. Independent of the Election Year dropdown."
-          badge="2022 → 2026 Comparison"
+          title={
+            divergingStats.negCount === 0
+              ? "Top 10 Largest Increases in Democratic Vote Share (2026 minus 2022)"
+              : "Largest Shifts in Democratic Vote Share (2026 minus 2022)"
+          }
+          subtitle={
+            divergingStats.negCount === 0
+              ? "The 10 counties with the largest percentage-point increases in Democratic vote share from 2022 to 2026 (all counties in this selection increased). Independent of the Election Year dropdown."
+              : "Top 10 county increases (right, navy) and top 10 decreases (left, red) in Democratic vote share from 2022 to 2026, measured in percentage points. Independent of the Election Year dropdown."
+          }
+          badge={divergingStats.negCount === 0 ? "2022 → 2026 Top Increases" : "2022 → 2026 Comparison"}
           footer={
             divergingStats.total > 0
               ? divergingStats.negCount === 0
-                ? `Showing ${divergingChartRows.length} of ${divergingStats.total} filtered counties. 0 counties in this selection had a decrease from 2022 to 2026 (observed range: ${fmtPp(divergingStats.minPp)} to ${fmtPp(divergingStats.maxPp)}).`
+                ? `Showing the top ${divergingChartRows.length} largest increases out of ${divergingStats.total} filtered counties. Every county in this selection increased from 2022 to 2026 (range: ${fmtPp(divergingStats.minPp)} to ${fmtPp(divergingStats.maxPp)}).`
                 : `Showing top ${Math.min(10, divergingStats.posCount)} increases and top ${Math.min(10, divergingStats.negCount)} decreases across ${divergingStats.total} filtered counties (${divergingStats.posCount} increased, ${divergingStats.negCount} decreased).`
               : null
           }
@@ -1259,9 +1920,9 @@ export default function TexasElectionDashboard({ givens }) {
         {/* 7. Total migration vs. vote-share change scatter plot */}
         <Card
           title={`Total Domestic Migration vs. Change in Democratic Vote Share (${comparisonLabel})`}
-          subtitle={`Association between IRS county domestic in-migration individuals and Democratic vote-share change (${comparisonLabel}) with linear trend line.`}
+          subtitle={migSubtitle}
           badge={`${fmtR(migR)} · ${migChartRows.length} Counties`}
-          footer="Association only — does not imply migration caused voting shifts. 247 of 254 Texas counties have reported IRS domestic migration records; 7 counties with missing migration records are excluded rather than treated as zero."
+          footer="Correlation does not imply causation. Includes the 247 of 254 Texas counties with reported IRS domestic migration records matching the active filters; 7 counties with missing migration records are excluded rather than treated as zero."
         >
           {migError ? (
             <div style={{ color: RED }}>{migError}</div>
@@ -1275,9 +1936,9 @@ export default function TexasElectionDashboard({ givens }) {
         {/* 8. California migration share vs. vote-share change scatter plot */}
         <Card
           title={`California Migration Share vs. Change in Democratic Vote Share (${comparisonLabel})`}
-          subtitle={`Association between California-origin share of domestic migration (California individuals ÷ total migration individuals) and Democratic vote-share change (${comparisonLabel}).`}
+          subtitle={caSubtitle}
           badge={`${fmtR(caR)} · ${caChartRows.length} Disclosed Counties`}
-          footer="Association only — does not imply causation. California migration share measures California's share of total domestic in-migration (not a general population migration rate) and is reported only for the 39 counties meeting IRS disclosure thresholds."
+          footer="Correlation does not imply causation. California migration share measures California's share of total domestic in-migration (California individuals ÷ total domestic migration individuals, not a general population rate) and is reported only for the 39 counties meeting IRS disclosure thresholds."
         >
           {caError ? (
             <div style={{ color: RED }}>{caError}</div>
@@ -1291,9 +1952,9 @@ export default function TexasElectionDashboard({ givens }) {
         {/* 9. Median household income vs. Democratic vote share scatter plot */}
         <Card
           title={`Median Household Income vs. Democratic Vote Share — ${yearTag}`}
-          subtitle={`Association between county median household income (USD) and ${yearTag} Democratic vote share with linear trend line.`}
+          subtitle={incSubtitle}
           badge={`${fmtR(incR)} · ${incChartRows.length} Counties`}
-          footer="Association only — reflects county-level correlation between median household income and Democratic vote share for the selected election year."
+          footer="Correlation does not imply causation — reflects the county-level association between ACS median household income and Democratic vote share for the selected election year and active filters."
         >
           {incError ? (
             <div style={{ color: RED }}>{incError}</div>
