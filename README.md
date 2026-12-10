@@ -71,6 +71,8 @@ The original dataset contains Democratic and Republican candidate vote totals. B
 
 The reconstructed denominator is used to calculate comparable all-ballot vote shares.
 
+I downloaded the County By County Canvas Results for the 2022 November 8th General Election: https://results.texas-election.com/races
+
 ### Migration and Income Data
 
 The project also incorporates county-level domestic migration, California-origin migration, and median household income.
