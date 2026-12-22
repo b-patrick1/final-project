@@ -10,7 +10,7 @@
   "called_utc": "",
   "count_updated_utc": "2026-12-08T20:22:55Z",
   "source_read_utc": "2026-12-09T00:10:21Z",
-  "retrieved_utc": "2026-12-20T12:24:30Z",
+  "retrieved_utc": "2026-12-22T18:30:39Z",
   "source_name": "Texas Secretary of State",
   "source_url": "https://goelect.txelections.civixapps.com/api-ivis-system/api/s3/enr/election/53815",
   "county_count": 254,
@@ -18,6 +18,6 @@
   "democratic_votes": 5253023,
   "republican_votes": 4540462,
   "votes_other": 153211,
-  "csv_sha256": "9bccb328e5e476e5c19af5e5e78b1689d7a4c29e0b4f60494f027fdee4196be7",
-  "data_signature": "f1a4dbba047eaa534d909589368f4d5d44dfa081f551547efc746643fedac30b"
+  "csv_sha256": "5199f49910cf8165fb88073dc08bb3082dea86da9ae4863e0822fb216b8584d3",
+  "data_signature": "36d01e1bd1a4c4ae35eef338cbf56f5a74ac80137919c3b0cff642e8a8a030c4"
 }
